@@ -10,7 +10,9 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -102,7 +104,15 @@ func Exists(p string) bool { _, err := os.Stat(p); return err == nil }
 // IsExec reports whether a path is a regular executable file.
 func IsExec(p string) bool {
 	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		// App execution aliases are not standalone binaries. Managers such as
+		// Python's Install Manager expose their registered runtimes separately.
+		return strings.EqualFold(filepath.Ext(p), ".exe") && fi.Size() > 0
+	}
+	return fi.Mode()&0o111 != 0
 }
 
 // ContainsAny returns the names from bad that appear in b, in order.
@@ -118,6 +128,9 @@ func ContainsAny(b []byte, bad []string) []string {
 
 // Manager guesses which tool owns an executable from its resolved path.
 func Manager(resolved string) string {
+	if runtime.GOOS == "windows" {
+		resolved = strings.ToLower(filepath.ToSlash(resolved))
+	}
 	switch {
 	case strings.HasPrefix(resolved, "/opt/homebrew/") || strings.HasPrefix(resolved, "/usr/local/Cellar/"):
 		return "brew"

@@ -1,6 +1,7 @@
 package collectors
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,11 @@ func (embeddedRoots) Platforms() []string { return nil }
 func (embeddedRoots) Slow() bool          { return true }
 
 func (embeddedRoots) Collect(opt table.Options) ([]table.Row, error) {
+	if len(opt.BadRoots) == 0 {
+		return nil, nil
+	}
+	self, _ := os.Executable()
+	self, _ = filepath.EvalSymlinks(self)
 	home := table.Home()
 	dirs := []string{
 		filepath.Join(home, ".cargo", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, "go", "bin"),
@@ -47,7 +53,8 @@ func (embeddedRoots) Collect(opt table.Options) ([]table.Row, error) {
 		for _, e := range ents {
 			p := filepath.Join(d, e.Name())
 			real, err := filepath.EvalSymlinks(p)
-			if err != nil || !table.IsExec(real) || seen[real] {
+			// This binary contains the pack's strings independently of its trust store.
+			if err != nil || real == self || !table.IsExec(real) || seen[real] {
 				continue
 			}
 			seen[real] = true
@@ -65,8 +72,13 @@ func (embeddedRoots) Collect(opt table.Options) ([]table.Row, error) {
 					return
 				}
 				mu.Lock()
-				rows = append(rows, table.Row{"path": p, "name": filepath.Base(p), "manager": table.Manager(real),
-					"crate": crates[filepath.Base(p)], "bad_roots": strings.Join(hits, ";")})
+				name := filepath.Base(p)
+				bin := name
+				if strings.EqualFold(filepath.Ext(bin), ".exe") {
+					bin = strings.TrimSuffix(bin, filepath.Ext(bin))
+				}
+				rows = append(rows, table.Row{"path": p, "name": name, "manager": table.Manager(real),
+					"crate": crates[bin], "bad_roots": strings.Join(hits, ";")})
 				mu.Unlock()
 			}(p, real)
 		}
@@ -75,7 +87,7 @@ func (embeddedRoots) Collect(opt table.Options) ([]table.Row, error) {
 	return rows, nil
 }
 
-// isNativeBinary recognises Mach-O (incl. fat) and ELF headers.
+// isNativeBinary recognises Mach-O (incl. fat), ELF and Windows PE headers.
 func isNativeBinary(b []byte) bool {
 	if len(b) < 4 {
 		return false
@@ -87,6 +99,9 @@ func isNativeBinary(b []byte) bool {
 		b[0] == 0xfe && b[1] == 0xed && b[2] == 0xfa && b[3] == 0xcf,
 		b[0] == 0xca && b[1] == 0xfe && b[2] == 0xba && b[3] == 0xbe: // FAT
 		return true
+	case len(b) >= 0x40 && b[0] == 'M' && b[1] == 'Z':
+		offset := uint64(binary.LittleEndian.Uint32(b[0x3c:]))
+		return offset >= 0x40 && offset+4 <= uint64(len(b)) && string(b[offset:offset+4]) == "PE\x00\x00"
 	}
 	return false
 }

@@ -3,6 +3,7 @@ package collectors
 import (
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -46,7 +47,16 @@ func (tools) Collect(_ table.Options) ([]table.Row, error) {
 	var rows []table.Row
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	if runtime.GOOS == "windows" {
+		if path := windowsPythonOnPath(); path != "" {
+			real, _ := filepath.EvalSymlinks(path)
+			rows = append(rows, table.Row{"name": "python", "version": pythonToolVersion(path), "path": path, "manager": table.Manager(real)})
+		}
+	}
 	for _, s := range toolSpecs {
+		if runtime.GOOS == "windows" && s.name == "python3" {
+			continue // already checked the Windows PATH without launching Store placeholders
+		}
 		wg.Add(1)
 		go func(name string, args []string) {
 			defer wg.Done()
@@ -54,10 +64,15 @@ func (tools) Collect(_ table.Options) ([]table.Row, error) {
 			if err != nil {
 				return
 			}
-			out, _ := table.Sh(name, args...)
-			v := table.FirstVersion(strings.SplitN(out, "\n", 2)[0])
-			if name == "go" || name == "gcloud" || name == "aws" {
-				v = table.FirstVersion(out)
+			var v string
+			if name == "python3" {
+				v = pythonToolVersion(p)
+			} else {
+				out, _ := table.Sh(name, args...)
+				v = table.FirstVersion(strings.SplitN(out, "\n", 2)[0])
+				if name == "go" || name == "gcloud" || name == "aws" {
+					v = table.FirstVersion(out)
+				}
 			}
 			real, _ := filepath.EvalSymlinks(p)
 			mu.Lock()

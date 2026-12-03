@@ -41,8 +41,8 @@ PHP exposure gets a PR that only talks about PHP.
 **One binary.** `fumigator` does the expensive and error-prone work: concurrent gitignore-aware
 walking, regex and content matching, version comparison, manifest/lockfile parsing, GitHub org
 enumeration and clone, branch + commit + PR, and post-fix probes. Skills call the binary and
-read its JSON. Go gives static cross-compiled binaries for macOS/Linux on both architectures,
-goroutines for the per-repo fan-out, and startup time that does not matter.
+read its JSON. Go gives static builds for macOS, Linux and Windows, goroutines for the
+per-repo fan-out, and startup time that does not matter.
 
 **One skill per vulnerability, all thin.** A skill is the agent brief: which pack to run, what the
 agent decides versus what the binary does, how to write the PR. The skill never contains a
@@ -166,15 +166,23 @@ project venvs, uv tool envs, pipx venvs), jdk_keystore_aliases, electron_apps, c
 (system, Homebrew, nix, certifi, gcloud, AWS CLI, conda envs, .app bundles),
 binaries_embedding_roots (executables whose bytes contain a compromised root name: compiled-in
 trust stores such as rustls + webpki-roots), container_vms (podman machine, Docker Desktop,
-colima), php_ini.
+colima), php_ini. On Windows, windows_certificates reads the CurrentUser and LocalMachine
+Root, CA and Disallowed certificate stores through CryptoAPI. Its thumbprints use the same
+format as the Windows certificate manager.
+
+Python runtime discovery on Windows includes PEP 514 registrations from the Python Install
+Manager and other installers. Virtualenv inventory reads `pyvenv.cfg` and installed package
+metadata directly. It reports SSL availability as `unknown` since testing SSL requires starting
+the interpreter.
 
 A host check names a table, filters rows with `where` (literal or `re:`), and either compares
 one column against a versions table (states vulnerable / eol / floating / unknown) or reports
 every matching row as `present`. Fixes are commands with `{column}` and `{fixed}`
 interpolated; `sudo: true` marks a command the tool prints but never runs; `suggest:` is a
 command printed for the person next to the `manual:` reason, for decisions the tool must
-not make; `once: true` collapses many rows into one action. The pack's `verify` probes run
-after apply.
+not make; `once: true` collapses many rows into one action. Windows host scans render manual
+remediation as a text report and skip the pack's `verify` probes by default. `--no-probes`
+also skips probes on other platforms.
 
 Why not osquery itself: it is a C++ daemon with its own build and privilege model, and the Go
 bindings only write extensions for a running `osqueryd`. The dozen collectors we need are a

@@ -121,7 +121,7 @@ type HostCheck struct {
 	Fix      map[string]HostFix `yaml:"fix"`
 	Note     string             `yaml:"note"`
 	Once     bool               `yaml:"once"`     // collapse all matching rows into one finding / one command
-	Platform string             `yaml:"platform"` // darwin | linux | "" (any)
+	Platform string             `yaml:"platform"` // GOOS value, or "" for any
 
 	whereRe  map[string]*regexp.Regexp
 	whereNot map[string]*regexp.Regexp

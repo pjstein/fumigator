@@ -479,6 +479,32 @@ host:
     fix:
       present: {manual: "macOS updates are pending. System Settings > General > Software Update, then restart."}
 
+  - id: windows-trust-store-roots
+    platform: windows
+    table: windows_certificates
+    where: {store: 're:\\Root$', bad_roots: "re:."}
+    severity: {present: medium}
+    fix:
+      present: {manual: "{store} contains {bad_roots} (thumbprint {thumbprint}). Review Windows Update and any enterprise certificate policy before changing trust."}
+    note: "A certificate's presence in Root does not establish whether Windows will accept an affected chain."
+
+  - id: windows-trust-store-intermediates
+    platform: windows
+    table: windows_certificates
+    where: {store: 're:\\CA$', bad_roots: "re:."}
+    severity: {present: low}
+    fix:
+      present: {manual: "{store} contains {bad_roots} (thumbprint {thumbprint}). Check the effective Windows trust and revocation policy for this certificate."}
+    note: "The intermediate store can cache a certificate independently of whether its chain is trusted."
+
+  - id: windows-ca-bundle-override
+    platform: windows
+    table: ca_bundles
+    where: {owner: "re:^(env:|git:)", bad_roots: "re:."}
+    severity: {present: high}
+    fix:
+      present: {manual: "{owner} points at {path}, which includes {bad_roots}. Replace the configured bundle with an updated one after checking which clients use it."}
+
   - id: apple-bundle-bad-roots
     table: ca_bundles
     where: {owner: apple, bad_roots: "re:."}
@@ -488,6 +514,14 @@ host:
         sudo: true
         command: "sudo cp -p /etc/ssl/cert.pem /etc/ssl/cert.pem.bak && sudo awk '/^(###|===) /{skip=0} /^=== .*\\/CN=(AAA Certificate Services|emSign ECC Root CA - G3)$/{skip=1} !skip' /etc/ssl/cert.pem.bak | sudo tee /etc/ssl/cert.pem >/dev/null"
         manual: "Apple's curl/git/python3/perl/ruby/openssl read /etc/ssl/cert.pem; strip the two roots (backup at cert.pem.bak)."
+
+  - id: distro-bundle-bad-roots
+    platform: linux
+    table: ca_bundles
+    where: {owner: distro, bad_roots: "re:."}
+    severity: {present: high}
+    fix:
+      present: {manual: "The OS CA bundle at {path} contains {bad_roots}. Review the distro's advisory and install its current ca-certificates package."}
 
   - id: certifi-bundle-bad-roots
     table: ca_bundles
@@ -610,6 +644,25 @@ host:
       vulnerable: {manual: "install Node {fixed} with {manager} and make it the default"}
       eol: {manual: "Node {major} has no fixed release; move to 22/24/26 with {manager}"}
 
+  - id: windows-node
+    platform: windows
+    table: node_installs
+    where: {manager: "re:^(system|nvm-windows)$"}
+    version: {column: version, table: node, line_parts: 1}
+    severity: {vulnerable: high, eol: high}
+    fix:
+      vulnerable: {manual: "Update the Node installation at {path} to {fixed} with its installer or version manager."}
+      eol: {manual: "Node {version} at {path} is on an unsupported line. Move to a supported line listed in this pack."}
+
+  - id: windows-python-certifi
+    platform: windows
+    table: python_installs
+    where: {kind: pythonorg, certifi: "re:."}
+    version: {column: certifi, table: certifi}
+    severity: {vulnerable: high}
+    fix:
+      vulnerable: {manual: "Update certifi to {fixed} or newer in the Python installation at {path}."}
+
   - id: python-no-ssl
     table: python_installs
     where: {ssl: "false", kind: "re:^(pyenv|venv)$"}
@@ -619,7 +672,7 @@ host:
 
   - id: pyenv-certifi
     table: python_installs
-    where: {kind: pyenv, ssl: "true", certifi: "re:."}
+    where: {kind: pyenv, ssl: "re:^(true|unknown)$", certifi: "re:."}
     version: {column: certifi, table: certifi}
     severity: {vulnerable: high}
     fix:
@@ -627,7 +680,7 @@ host:
 
   - id: pyenv-pip
     table: python_installs
-    where: {kind: "re:^(pyenv|venv|pythonorg)$", ssl: "true", pip: "re:.", version: "re:^3\\.(9|[1-9][0-9])\\."}
+    where: {kind: "re:^(pyenv|venv|pythonorg)$", ssl: "re:^(true|unknown)$", pip: "re:.", version: "re:^3\\.(9|[1-9][0-9])(\\.|$)"}
     version: {column: pip, table: pip}
     severity: {vulnerable: medium}
     fix:
@@ -644,7 +697,7 @@ host:
 
   - id: pyenv-pip-old-python
     table: python_installs
-    where: {kind: "re:^(pyenv|venv|pythonorg|uv)$", ssl: "true", pip: "re:.", version: "re:^3\\.[0-8]\\."}
+    where: {kind: "re:^(pyenv|venv|pythonorg|uv)$", ssl: "re:^(true|unknown)$", pip: "re:.", version: "re:^3\\.[0-8](\\.|$)"}
     version: {column: pip, table: pip}
     severity: {vulnerable: medium}
     fix:
@@ -652,7 +705,7 @@ host:
 
   - id: venv-certifi
     table: python_installs
-    where: {kind: venv, ssl: "true", certifi: "re:.", pip: "re:."}
+    where: {kind: venv, ssl: "re:^(true|unknown)$", certifi: "re:.", pip: "re:."}
     version: {column: certifi, table: certifi}
     severity: {vulnerable: high}
     fix:
@@ -726,8 +779,8 @@ host:
     severity: {vulnerable: high, eol: high}
     fix:
       vulnerable: {command: "brew upgrade go || true; brew unlink go && brew link go; go env -w GOTOOLCHAIN=auto"}
-      eol: {manual: "go {version} is on an unsupported line; install {fixed} (brew install go or https://go.dev/dl/)"}
-    note: "On macOS Go uses the OS trust store; the fixed release matters for Linux builds, containers and CI. A persisted GOTOOLCHAIN pin overrides whatever is linked."
+      eol: {manual: "go {version} is on an unsupported line; install a supported release from https://go.dev/dl/"}
+    note: "Go uses the OS trust store on macOS and Windows by default. The fixed release matters for Linux builds, containers and CI. A persisted GOTOOLCHAIN pin overrides whatever is linked."
 
   - id: rustup
     table: tools

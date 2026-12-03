@@ -2,8 +2,10 @@ package collectors
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/pjstein/fumigator/internal/host/table"
@@ -17,7 +19,7 @@ func (nodeInstalls) Columns() []string {
 	return []string{"manager", "version", "major", "path", "default", "superseded"}
 }
 func (nodeInstalls) Doc() string {
-	return "Node runtimes under nvm, fnm, volta and Homebrew; superseded=true when a newer build of the same major is installed by the same manager"
+	return "Node runtimes under nvm, nvm-windows, fnm, volta and Homebrew, plus Node on the Windows PATH; superseded=true when the same manager has a newer build of the same major"
 }
 func (nodeInstalls) Platforms() []string { return nil }
 func (nodeInstalls) Slow() bool          { return false }
@@ -55,6 +57,9 @@ func (nodeInstalls) Collect(_ table.Options) ([]table.Row, error) {
 			rows = append(rows, table.Row{"manager": "brew", "version": f[1], "major": table.Major(f[1]), "path": "", "default": "false"})
 		}
 	}
+	if runtime.GOOS == "windows" {
+		rows = append(rows, windowsNodeInstalls(rows)...)
+	}
 	for _, r := range rows {
 		r["superseded"] = "false"
 		for _, o := range rows {
@@ -65,6 +70,41 @@ func (nodeInstalls) Collect(_ table.Options) ([]table.Row, error) {
 		}
 	}
 	return rows, nil
+}
+
+func windowsNodeInstalls(managed []table.Row) []table.Row {
+	active, _ := exec.LookPath("node")
+	resolved, _ := filepath.EvalSymlinks(active)
+	var rows []table.Row
+	if root := os.Getenv("NVM_HOME"); root != "" {
+		entries, _ := os.ReadDir(root)
+		for _, e := range entries {
+			v, ok := strings.CutPrefix(e.Name(), "v")
+			p := filepath.Join(root, e.Name(), "node.exe")
+			if !ok || !e.IsDir() || version.Numeric(v) != v || version.Parts(v) != 3 || !table.IsExec(p) {
+				continue
+			}
+			isDefault := "false"
+			if strings.EqualFold(resolved, p) {
+				isDefault = "true"
+				active = ""
+			}
+			rows = append(rows, table.Row{"manager": "nvm-windows", "version": v, "major": table.Major(v), "path": p, "default": isDefault})
+		}
+	}
+	if active != "" && table.IsExec(active) {
+		out, _ := table.Sh(active, "--version")
+		v := table.FirstVersion(out)
+		for _, r := range managed {
+			if r["version"] == v && (r["manager"] == "fnm" || r["manager"] == "volta") {
+				return rows
+			}
+		}
+		if v != "" {
+			rows = append(rows, table.Row{"manager": "system", "version": v, "major": table.Major(v), "path": active, "default": "true"})
+		}
+	}
+	return rows
 }
 
 func init() { table.Register(nodeInstalls{}) }

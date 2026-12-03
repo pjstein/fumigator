@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/pjstein/fumigator/internal/host/table"
 )
@@ -13,25 +14,24 @@ type phpIni struct{}
 func (phpIni) Name() string      { return "php_ini" }
 func (phpIni) Columns() []string { return []string{"path", "upload_progress_enabled"} }
 func (phpIni) Doc() string {
-	return "ini files the installed PHP loads (php --ini) and whether session.upload_progress is enabled"
+	return "ini files the PHP CLI loads and whether each sets session.upload_progress.enabled"
 }
 func (phpIni) Platforms() []string { return nil }
 func (phpIni) Slow() bool          { return false }
 
-var (
-	iniPath = regexp.MustCompile(`/[^\s,]+\.ini`)
-	iniOn   = regexp.MustCompile(`^\s*session\.upload_progress\.enabled\s*=\s*(1|On|on|true|True)\b`)
-)
+var iniOn = regexp.MustCompile(`^\s*session\.upload_progress\.enabled\s*=\s*(1|On|on|true|True)\b`)
 
 func (phpIni) Collect(_ table.Options) ([]table.Row, error) {
-	out, ok := table.Sh("php", "--ini")
+	out, ok := table.Sh("php", "-r", `echo php_ini_loaded_file(), "\n", php_ini_scanned_files();`)
 	if !ok {
 		return nil, nil
 	}
 	var rows []table.Row
 	seen := map[string]bool{}
-	for _, p := range iniPath.FindAllString(out, -1) {
-		if seen[p] {
+	for line := range strings.SplitSeq(out, "\n") {
+		// php_ini_scanned_files separates files with a comma and a newline.
+		p := strings.TrimSuffix(strings.TrimSpace(line), ",")
+		if p == "" || seen[p] {
 			continue
 		}
 		seen[p] = true

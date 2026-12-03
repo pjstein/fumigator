@@ -12,7 +12,7 @@ type system struct{}
 func (system) Name() string      { return "system" }
 func (system) Columns() []string { return []string{"os", "version", "pending_updates"} }
 func (system) Doc() string {
-	return "OS name and version; whether OS updates are pending (macOS: softwareupdate -l, slow)"
+	return "OS name, version on macOS and Windows, and pending software updates on macOS"
 }
 func (system) Platforms() []string { return nil }
 func (system) Slow() bool          { return true }
@@ -28,6 +28,11 @@ func (system) Collect(opt table.Options) ([]table.Row, error) {
 			} else {
 				row["pending_updates"] = "false"
 			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if v, ok := table.Sh("cmd.exe", "/d", "/c", "ver"); ok {
+			row["version"] = table.FirstVersion(v)
 		}
 	}
 	return []table.Row{row}, nil
