@@ -86,10 +86,14 @@ func Evaluate(p *pack.Pack, tables map[string]*Table) ([]Finding, []Action) {
 				Pack: p.ID, File: h.Table, Detector: h.ID, State: state, Current: cur, Fixed: fixed,
 				Severity: h.SeverityFor(string(state)), Match: renderRow(r), Note: h.Note,
 			}
-			fx, hasFix := h.Fix[string(state)]
+			fx := h.Fix[string(state)]
+			if runtime.GOOS == "windows" && (fx.Command != "" || fx.Suggest != "") {
+				fx.Command, fx.Suggest, fx.Sudo = "", "", false
+				if fx.Manual == "" {
+					fx.Manual = "Review this finding and update the Windows installation with its installer or package manager."
+				}
+			}
 			switch {
-			case !hasFix:
-				f.Fix = "manual"
 			case fx.Command != "" && !fx.Sudo:
 				f.Fix = "tool"
 				f.FixText = interpolate(fx.Command, r, fixed)
@@ -257,9 +261,8 @@ func Probe(p *pack.Pack) []ProbeResult {
 	return out
 }
 
-// NeedsYou renders the items the tool will not run as a commented bash script: one comment
-// with severity, check and reason, then the command (sudo commands, suggested commands, and
-// commands that failed under --apply). Items with no known command get a comment only.
+// NeedsYou renders the severity, check and reason for each manual item.
+// On Unix a Bash script also contains sudo commands, suggestions and failed apply commands.
 func NeedsYou(p *pack.Pack, acts []Action, applied bool) string {
 	var b strings.Builder
 	n := 0
@@ -301,6 +304,9 @@ func NeedsYou(p *pack.Pack, acts []Action, applied bool) string {
 	}
 	if n == 0 {
 		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("%s on %s: %d item(s) to review.\n\n", p.ID, Hostname(), n) + b.String()
 	}
 	return fmt.Sprintf("#!/usr/bin/env bash\n# %s on %s: %d item(s) fumigator did not run. Read each reason, delete what you don't want, then run.\n# Copy it first if you will run fumigator host again meanwhile: a re-run replaces this file.\nset -x\n\n", p.ID, Hostname(), n) + b.String()
 }

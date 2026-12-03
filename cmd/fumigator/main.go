@@ -16,6 +16,7 @@ import (
 	iofs "io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -78,7 +79,7 @@ func usage() {
   fumigator scan  --pack ID [--pack ID...] [--out DIR] [--org ORG] [--all] [--depth N] ROOT...
   fumigator fix   --pack ID --findings DIR [--apply] [--run-tools] [--pr [--draft]] [--only name,..] [--skip name,..]
                   [--branch NAME] [--base BRANCH] [--body-only PATH --only NAME]
-  fumigator host  --pack ID [--pack ID...] [--apply] [--only id,..] [--venv-roots DIR,..] [--out DIR] [--tables]
+  fumigator host  --pack ID [--pack ID...] [--apply] [--no-probes] [--only id,..] [--venv-roots DIR,..] [--out DIR] [--tables]
   fumigator gh    sync --org ORG [--workers N] [--depth N] DEST
   fumigator pr    ready  --pack ID --findings DIR [--no-checks]   un-draft PRs from fix-log.md whose checks all pass
   fumigator pr    probe  --pack ID --image TAG                  probe one built image (every client and CA bundle in it)
@@ -454,6 +455,7 @@ func cmdHost(args []string) error {
 	var packs multi
 	fs.Var(&packs, "pack", "pack id or directory (repeatable)")
 	apply := fs.Bool("apply", false, "run the non-sudo fix commands (default: plan only)")
+	noProbes := fs.Bool("no-probes", runtime.GOOS == "windows", "skip pack verification probes (default on Windows)")
 	only := fs.String("only", "", "comma-separated check ids to include")
 	venvRoots := fs.String("venv-roots", "", "comma-separated dirs to search for Python venvs")
 	out := fs.String("out", "findings", "output directory for the host report")
@@ -462,6 +464,9 @@ func cmdHost(args []string) error {
 	fast := fs.Bool("fast", false, "skip slow collectors (OS update check, venv walk, bundle and binary scans)")
 	pd := packsDir(fs)
 	_ = fs.Parse(args) // ExitOnError
+	if runtime.GOOS == "windows" && *apply {
+		return fmt.Errorf("host --apply uses Bash remediation commands and is unavailable on Windows")
+	}
 	if *listC {
 		for _, c := range host.Collectors() {
 			fmt.Printf("%-26s %s\n%-26s columns: %s\n", c.Name(), c.Doc(), "", strings.Join(c.Columns(), ", "))
@@ -546,19 +551,29 @@ func cmdHost(args []string) error {
 		}
 		script := host.NeedsYou(p, acts, *apply)
 		if script != "" {
-			sp := filepath.Join(*out, p.ID, "host-"+host.Hostname()+"-needs-you.sh")
+			ext, mode := ".sh", os.FileMode(0o755)
+			lines := strings.Split(strings.TrimSpace(script), "\n")
+			if runtime.GOOS == "windows" {
+				ext, mode = ".txt", 0o644
+			} else {
+				lines = lines[3:]
+			}
+			sp := filepath.Join(*out, p.ID, "host-"+host.Hostname()+"-needs-you"+ext)
 			if err := os.MkdirAll(filepath.Dir(sp), 0o755); err != nil {
 				return err
 			}
-			if err := writeAtomic(sp, []byte(script), 0o755); err != nil {
+			if err := writeAtomic(sp, []byte(script), mode); err != nil {
 				return err
 			}
-			fmt.Printf("  -- needs you: commands and reasons (also saved to %s)\n", sp)
-			for _, l := range strings.Split(strings.TrimSpace(script), "\n")[3:] {
+			fmt.Printf("  -- needs you (also saved to %s)\n", sp)
+			for _, l := range lines {
 				fmt.Println("  " + l)
 			}
 		}
-		probes := host.Probe(p)
+		var probes []host.ProbeResult
+		if !*noProbes {
+			probes = host.Probe(p)
+		}
 		if len(probes) > 0 {
 			fmt.Println("  -- verify (a fixed client must fail to fetch the test page)")
 			for _, pr := range probes {
@@ -585,6 +600,8 @@ func cmdHost(args []string) error {
 		}
 		if *apply {
 			fmt.Printf("  %d ran, %d failed, %d need you. Report: %s. Open a new terminal before re-running.\n\n", nRun, nFail, nManual, rp)
+		} else if runtime.GOOS == "windows" {
+			fmt.Printf("  %d need you. Report: %s\n", nManual, rp)
 		} else {
 			fmt.Printf("  %d commands planned, %d need you. Re-run with --apply. Report: %s\n\n", len(acts)-nManual, nManual, rp)
 		}

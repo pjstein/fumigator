@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -20,4 +23,10 @@ jobs:
         with:
           version: latest
       - run: go vet ./... && go test ./...
-      - run: CGO_ENABLED=0 go build -o bin/fumigator ./cmd/fumigator && bin/fumigator pack test
+      - run: go build -o bin/ ./cmd/fumigator
+        env:
+          CGO_ENABLED: "0"
+      - run: ./bin/fumigator pack lint
+      - run: ./bin/fumigator pack test
+      - if: runner.os == 'Windows'
+        run: .\bin\fumigator.exe host --pack emudhra-ca-2026-10 --fast --no-probes

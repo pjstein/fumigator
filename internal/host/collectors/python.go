@@ -2,7 +2,9 @@ package collectors
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -29,44 +31,88 @@ func (pythonInstalls) Doc() string {
 func (pythonInstalls) Platforms() []string { return nil }
 func (pythonInstalls) Slow() bool          { return true }
 
+type pythonTarget struct{ kind, name, py string }
+
 func pyInfo(kind, name, py string) table.Row {
-	row := table.Row{"kind": kind, "name": name, "path": py, "version": "", "ssl": "false", "certifi": "", "pip": "", "grpcio": ""}
-	if out, ok := table.Sh(py, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"); ok {
-		row["version"] = out
+	row := table.Row{"kind": kind, "name": name, "path": py, "version": "", "ssl": "unknown", "certifi": "", "pip": "", "grpcio": ""}
+	root := venvRoot(py)
+	if root == "" && (kind == "venv" || kind == "uv-tool" || kind == "pipx") {
+		// A missing pyvenv.cfg must not make a discovered environment executable.
+		root = filepath.Dir(filepath.Dir(py))
 	}
-	if _, ok := table.Sh(py, "-c", "import ssl"); ok {
-		row["ssl"] = "true"
+	if root != "" {
+		row["version"] = venvVersion(root)
+		readPythonPackages(row, venvSiteDirs(root, row["version"]))
+		return row
 	}
-	if out, ok := table.Sh(py, "-c", "import certifi; print(certifi.__version__)"); ok {
-		row["certifi"] = table.FirstVersion(out)
+
+	row["version"] = pythonToolVersion(py)
+	const sslStatus = `try:
+    import ssl
+except ImportError:
+    print("false")
+else:
+    print("true")`
+	if out, ok := table.Sh(py, "-I", "-S", "-c", sslStatus); ok && (out == "true" || out == "false") {
+		row["ssl"] = out
 	}
-	if out, ok := table.Sh(py, "-m", "pip", "--version"); ok {
-		row["pip"] = table.FirstVersion(out)
-	}
-	// grpcio ships its own roots.pem; read the version without importing grpc (slow, native)
-	if out, ok := table.Sh(py, "-c", "import importlib.metadata as m; print(m.version('grpcio'))"); ok {
-		row["grpcio"] = table.FirstVersion(out)
-	}
+	readPythonPackages(row, pythonSiteDirs(py))
 	return row
+}
+
+func pythonToolVersion(py string) string {
+	if root := venvRoot(py); root != "" {
+		return venvVersion(root)
+	}
+	out, _ := table.Sh(py, "--version")
+	return table.FirstVersion(out)
 }
 
 var defaultVenvRoots = []string{"source", "src", "code", "dev", "projects", "work", "repos", "git"}
 
 func (pythonInstalls) Collect(opt table.Options) ([]table.Row, error) {
-	type target struct{ kind, name, py string }
-	var targets []target
+	var targets []pythonTarget
+	seen := map[string]bool{}
 	add := func(kind, name, py string) {
-		if table.IsExec(py) {
-			targets = append(targets, target{kind, name, py})
+		key := filepath.Clean(py)
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		if !seen[key] && table.IsExec(py) {
+			seen[key] = true
+			targets = append(targets, pythonTarget{kind, name, py})
 		}
 	}
 	home := table.Home()
+	installedPython := filepath.Join("bin", "python")
+	uvPython := filepath.Join("bin", "python3")
+	venvPython := installedPython
+	uvDir := filepath.Join(home, ".local", "share", "uv")
+	uvInterpreters, uvTools := filepath.Join(uvDir, "python"), filepath.Join(uvDir, "tools")
+	pipxDirs := []string{filepath.Join(home, ".local", "share", "pipx", "venvs"), filepath.Join(home, ".local", "pipx", "venvs")}
+	if runtime.GOOS == "windows" {
+		installedPython, uvPython, venvPython = "python.exe", "python.exe", filepath.Join("Scripts", "python.exe")
+		if dir := os.Getenv("APPDATA"); dir != "" {
+			uvInterpreters = filepath.Join(dir, "uv", "data", "python")
+			uvTools = filepath.Join(dir, "uv", "data", "tools")
+		}
+		if dir, ok := table.Sh("uv", "python", "dir"); ok && filepath.IsAbs(dir) {
+			uvInterpreters = dir
+		}
+		if dir, ok := table.Sh("uv", "tool", "dir"); ok && filepath.IsAbs(dir) {
+			uvTools = dir
+		}
+		pipxDirs = append(pipxDirs, filepath.Join(home, "pipx", "venvs"))
+		if dir, ok := table.Sh("pipx", "environment", "--value", "PIPX_LOCAL_VENVS"); ok && filepath.IsAbs(dir) {
+			pipxDirs = append(pipxDirs, dir)
+		}
+	}
 
 	if out, ok := table.Sh("pyenv", "versions", "--bare"); ok {
 		root, _ := table.Sh("pyenv", "root")
 		for v := range strings.SplitSeq(out, "\n") {
 			if v = strings.TrimSpace(v); v != "" {
-				add("pyenv", v, filepath.Join(root, "versions", v, "bin", "python"))
+				add("pyenv", v, filepath.Join(root, "versions", v, installedPython))
 			}
 		}
 	}
@@ -87,37 +133,39 @@ func (pythonInstalls) Collect(opt table.Options) ([]table.Row, error) {
 		}
 	}
 	// uv-managed interpreters
-	if ents, err := os.ReadDir(filepath.Join(home, ".local", "share", "uv", "python")); err == nil {
+	if ents, err := os.ReadDir(uvInterpreters); err == nil {
 		for _, e := range ents {
 			if e.IsDir() {
-				add("uv", e.Name(), filepath.Join(home, ".local", "share", "uv", "python", e.Name(), "bin", "python3"))
+				add("uv", e.Name(), filepath.Join(uvInterpreters, e.Name(), uvPython))
 			}
 		}
 	}
-	add("apple", "system", "/usr/bin/python3")
+	if runtime.GOOS != "windows" {
+		add("apple", "system", "/usr/bin/python3")
+	}
 	// conda base and envs
 	for _, base := range []string{"miniconda3", "anaconda3", "miniforge3", "mambaforge"} {
 		b := filepath.Join(home, base)
 		if !table.Exists(b) {
 			continue
 		}
-		add("conda", "base", filepath.Join(b, "bin", "python"))
+		add("conda", "base", filepath.Join(b, installedPython))
 		if ents, err := os.ReadDir(filepath.Join(b, "envs")); err == nil {
 			for _, e := range ents {
-				add("conda", e.Name(), filepath.Join(b, "envs", e.Name(), "bin", "python"))
+				add("conda", e.Name(), filepath.Join(b, "envs", e.Name(), installedPython))
 			}
 		}
 	}
 	// tool environments
-	if ents, err := os.ReadDir(filepath.Join(home, ".local", "share", "uv", "tools")); err == nil {
+	if ents, err := os.ReadDir(uvTools); err == nil {
 		for _, e := range ents {
-			add("uv-tool", e.Name(), filepath.Join(home, ".local", "share", "uv", "tools", e.Name(), "bin", "python"))
+			add("uv-tool", e.Name(), filepath.Join(uvTools, e.Name(), venvPython))
 		}
 	}
-	for _, d := range []string{filepath.Join(home, ".local", "share", "pipx", "venvs"), filepath.Join(home, ".local", "pipx", "venvs")} {
+	for _, d := range pipxDirs {
 		if ents, err := os.ReadDir(d); err == nil {
 			for _, e := range ents {
-				add("pipx", e.Name(), filepath.Join(d, e.Name(), "bin", "python"))
+				add("pipx", e.Name(), filepath.Join(d, e.Name(), venvPython))
 			}
 		}
 	}
@@ -132,24 +180,33 @@ func (pythonInstalls) Collect(opt table.Options) ([]table.Row, error) {
 		if !table.Exists(root) {
 			continue
 		}
-		base := strings.Count(root, "/")
+		root = filepath.Clean(root)
+		base := strings.Count(filepath.ToSlash(root), "/")
 		// the callback never returns an error, so WalkDir cannot either
 		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil //nolint:nilerr // an unreadable entry is skipped, not fatal
 			}
 			if d.IsDir() {
-				if d.Name() == "node_modules" || d.Name() == ".git" || strings.Count(p, "/")-base > 6 {
+				if d.Name() == "node_modules" || d.Name() == ".git" || strings.Count(filepath.ToSlash(p), "/")-base > 6 {
 					return filepath.SkipDir
 				}
 				return nil
 			}
 			if d.Name() == "pyvenv.cfg" {
 				dir := filepath.Dir(p)
-				add("venv", filepath.Base(filepath.Dir(dir))+"/"+filepath.Base(dir), filepath.Join(dir, "bin", "python"))
+				add("venv", filepath.Base(filepath.Dir(dir))+"/"+filepath.Base(dir), filepath.Join(dir, venvPython))
 			}
 			return nil
 		})
+	}
+	if runtime.GOOS == "windows" {
+		for _, p := range registeredWindowsPythons() {
+			add(p.kind, p.name, p.py)
+		}
+		if active := windowsPythonOnPath(); active != "" {
+			add("pythonorg", filepath.Base(filepath.Dir(active)), active)
+		}
 	}
 
 	var rows []table.Row
@@ -159,7 +216,7 @@ func (pythonInstalls) Collect(opt table.Options) ([]table.Row, error) {
 	for _, t := range targets {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(t target) {
+		go func(t pythonTarget) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			r := pyInfo(t.kind, t.name, t.py)
@@ -170,6 +227,15 @@ func (pythonInstalls) Collect(opt table.Options) ([]table.Row, error) {
 	}
 	wg.Wait()
 	return rows, nil
+}
+
+func windowsPythonOnPath() string {
+	for _, name := range []string{"python", "python3"} {
+		if p, err := exec.LookPath(name); err == nil && table.IsExec(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 func init() { table.Register(pythonInstalls{}) }

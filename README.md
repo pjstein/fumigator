@@ -25,6 +25,18 @@ Or with Go 1.26 or newer:
 go install github.com/pjstein/fumigator/cmd/fumigator@latest
 ```
 
+On Windows, install Git and Go 1.26 or newer. Build the checkout from PowerShell.
+
+```powershell
+$env:CGO_ENABLED = '0'
+$version = git describe --tags --always --dirty
+go install -trimpath -ldflags "-s -w -X main.version=$version" ./cmd/fumigator
+$env:Path += ";$(go env GOPATH)\bin"
+fumigator version
+```
+
+Add the Go bin directory to your user PATH to keep `fumigator` available in new terminals.
+
 Prerequisites: `git` for repository scans; the GitHub CLI (`gh auth login`) for organisation
 sync and pull requests. On macOS the host collectors shell out to whatever managers you have
 (Homebrew, nvm, pyenv, uv, conda, keytool, podman) and skip the ones you don't.
@@ -50,7 +62,22 @@ three parts:
   client that still succeeds is reported as STILL TRUSTS.
 
 Re-run after acting; items clear as the state changes. `--tables` dumps the raw inventory,
-`--collectors` lists the tables and their columns, `--fast` skips the slow collectors.
+`--collectors` lists the tables and their columns, `--fast` skips the slow collectors, and
+`--no-probes` skips the live verification probes.
+
+On Windows, `host` defaults to local inventory with probes disabled. The eMudhra scan reads the
+current user's and local machine's Root, Intermediate Certification Authorities, and Untrusted
+Certificates stores, along with supported runtimes and CA bundle files, including Git's
+configured CA file when its TLS backend uses it. Effective trust also depends on Windows chain
+policy and revocation checks. Windows host remediation is manual, with
+instructions in `host-<hostname>-needs-you.txt` when there are findings. Electron and container
+VM inventory covers macOS. For WSL, run a Linux build inside the distribution to check its trust
+store and runtimes.
+
+```powershell
+fumigator host --pack emudhra-ca-2026-10 --pack php2shell-2026-10
+fumigator scan --pack emudhra-ca-2026-10 --pack php2shell-2026-10 "$env:USERPROFILE\git"
+```
 
 ## Scan repositories and an organisation
 
